@@ -1,0 +1,141 @@
+name: Presidio PII compatibility
+
+on:
+  push:
+    branches:
+      - issue-6-presidio-compat
+
+permissions:
+  contents: read
+
+jobs:
+  pii-smoke:
+    name: Python ${{ matrix.python-version }} / Presidio ${{ matrix.presidio-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        presidio-version: ["2.2.0", "2.2.364", "2.2.366"]
+        exclude:
+          # Presidio 2.2.366 requires Python 3.11 or newer.
+          - python-version: "3.10"
+            presidio-version: "2.2.366"
+        include:
+          - python-version: "3.10"
+            presidio-version: "2.2.365"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install GuardFlow PII and the exact Presidio version
+        id: install
+        env:
+          PRESIDIO_VERSION: ${{ matrix.presidio-version }}
+        run: python -m pip install --no-cache-dir -e ".[pii]" "presidio-analyzer==$PRESIDIO_VERSION" pytest
+
+      - name: Import NoOpNlpEngine
+        id: presidio_import
+        run: python -c "from presidio_analyzer.nlp_engine import NoOpNlpEngine"
+
+      - name: Import Flair
+        id: flair_import
+        run: python -c "from flair.models import SequenceTagger"
+
+      - name: Download the default Flair model
+        id: model_download
+        run: python -c "from flair.file_utils import hf_download; print(hf_download('flair/ner-english-large'))"
+
+      - name: Initialize PIIGuard
+        id: initialize
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: python -c "from guardflow import PIIGuard; PIIGuard()"
+
+      - name: Verify multi-PII redaction
+        id: redact
+        env:
+          GUARDFLOW_RUN_PII_SMOKE: "1"
+          HF_HUB_OFFLINE: "1"
+        run: python -m pytest tests/test_pii_smoke.py -v -rs --junitxml=pii-results.xml
+
+      - name: Summarize versions and outcomes
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Python ${{ matrix.python-version }} / Presidio ${{ matrix.presidio-version }}"
+            echo
+            echo '| Check | Outcome |'
+            echo '| --- | --- |'
+            echo '| Python setup | ${{ steps.python.outcome }} |'
+            echo '| Dependency installation | ${{ steps.install.outcome }} |'
+            echo '| NoOpNlpEngine import | ${{ steps.presidio_import.outcome }} |'
+            echo '| Flair import | ${{ steps.flair_import.outcome }} |'
+            echo '| Flair model download | ${{ steps.model_download.outcome }} |'
+            echo '| Guard initialization | ${{ steps.initialize.outcome }} |'
+            echo '| Multi-PII redaction | ${{ steps.redact.outcome }} |'
+            echo
+            if [ '${{ steps.python.outcome }}' = 'success' ]; then
+              python - <<'PY'
+          import platform
+          from importlib.metadata import PackageNotFoundError, version
+
+          print(f'- Python: {platform.python_version()}')
+          for package in ('presidio-analyzer', 'flair'):
+              try:
+                  installed_version = version(package)
+              except PackageNotFoundError:
+                  installed_version = 'unavailable'
+              print(f'- {package}: {installed_version}')
+          PY
+            else
+              echo 'Installed versions unavailable because Python setup did not complete.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report individual prompt outcomes
+        if: ${{ always() }}
+        env:
+          SETUP: ${{ steps.python.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          IMPORT: ${{ steps.presidio_import.outcome }}
+          FLAIR: ${{ steps.flair_import.outcome }}
+          MODEL: ${{ steps.model_download.outcome }}
+          INITIALIZE: ${{ steps.initialize.outcome }}
+        run: |
+          python3 - <<'PYREPORT' >> "$GITHUB_STEP_SUMMARY"
+          import ast
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          # Read case IDs without importing pytest or optional dependencies.
+          tree = ast.parse(Path("tests/test_pii_smoke.py").read_text())
+          cases = next(ast.literal_eval(node.value) for node in tree.body
+                       if isinstance(node, ast.Assign) and node.targets[0].id == "CASES")
+          report = Path("pii-results.xml")
+          nodes = ET.parse(report).iter("testcase") if report.exists() else []
+          results = {node.get("name"): node for node in nodes}
+          stages = ("SETUP", "INSTALL", "IMPORT", "FLAIR", "MODEL", "INITIALIZE")
+          blocker = next((s for s in stages if os.environ[s] != "success"), None)
+          print("| Prompt | Result | Details |")
+          print("|---|---|---|")
+          for case in cases:
+              node = results.get(f"test_multi_pii_redaction[{case}]")
+              if node is None:
+                  status = "Skipped" if blocker else "Unreported"
+                  reason = f"{blocker} did not succeed" if blocker else "See pytest log"
+              else:
+                  issue = next((c for c in node if c.tag in ("failure", "error", "skipped")), None)
+                  status = "Pass" if issue is None else issue.tag.capitalize()
+                  reason = "" if issue is None else issue.get("message", "")
+              detail = " ".join(reason.split()).replace("|", "&#124;").replace("<", "&lt;")
+              print(f"| {case} | {status} | {detail[:300]} |")
+          PYREPORT
