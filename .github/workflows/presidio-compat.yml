@@ -55,15 +55,12 @@ jobs:
 
       - name: Initialize PIIGuard
         id: initialize
-        env:
-          HF_HUB_OFFLINE: "1"
         run: python -c "from guardflow import PIIGuard; PIIGuard()"
 
       - name: Verify multi-PII redaction
         id: redact
         env:
           GUARDFLOW_RUN_PII_SMOKE: "1"
-          HF_HUB_OFFLINE: "1"
         run: python -m pytest tests/test_pii_smoke.py -v -rs --junitxml=pii-results.xml
 
       - name: Summarize versions and outcomes
