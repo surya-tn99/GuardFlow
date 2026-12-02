@@ -85,3 +85,6 @@ scratch/
 # Generated test artifacts
 test-output/
 test-results/
+
+# script for prisidio compact version checks
+tests/test_presidio_version_compact.sh

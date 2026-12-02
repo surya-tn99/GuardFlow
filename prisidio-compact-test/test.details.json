@@ -1,0 +1,25 @@
+[
+    {
+        "name": "test-1",
+        "python": "3.10.22",
+        "presidio": "2.2.0",
+        "build-cmd": "python -m pip install -e '.[pii]' 'presidio-analyzer==2.2.0'",
+        "result": [
+            "INSTALL FAILED. Presidio Analyzer 2.2.0 requires spaCy 3.0.5.",
+            "The spaCy source build failed because Cython rejected a cpdef variable declaration in spacy/vocab.pxd.",
+            "The NoOpNlpEngine import check and the PIIGuard smoke test did not run."
+        ]
+    },
+    {
+        "name": "test-2",
+        "python": "3.10.22",
+        "presidio": "2.2.0",
+        "build-cmd": "python -m pip install --only-binary=spacy -e '.[pii]' 'presidio-analyzer==2.2.0'",
+        "result": [
+            "INSTALL FAILED during dependency resolution. Presidio Analyzer 2.2.0 requires exactly spaCy 3.0.5.",
+            "With --only-binary=spacy, pip found no compatible spaCy 3.0.5 wheel for this Python 3.10.22 environment.",
+            "The NoOpNlpEngine import check and the PIIGuard smoke test did not run."
+        ]
+    }
+    
+]
